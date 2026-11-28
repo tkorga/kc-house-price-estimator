@@ -1,0 +1,11 @@
+# Course submission copies (not needed in the public repo)
+submission/
+midpoint_submission/
+presentation/
+*.pptx
+
+# Python / OS clutter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store

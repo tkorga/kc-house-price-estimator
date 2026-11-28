@@ -1,0 +1,13 @@
+# Tested with Python 3.11 on macOS.
+# Analysis libraries (pinned: these determine the results)
+numpy==1.24.3
+scipy==1.11.1
+pandas==2.0.3
+scikit-learn==1.3.0
+matplotlib==3.7.2
+# Notebook tooling (to open and run the notebook)
+notebook
+nbconvert
+ipykernel
+# Interactive demo (streamlit run app.py)
+streamlit==1.38.0

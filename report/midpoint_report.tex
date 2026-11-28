@@ -1,0 +1,211 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[margin=0.9in]{geometry}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage[hidelinks]{hyperref}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage{float}
+
+\graphicspath{{../figures/}}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=0pt,topsep=2pt,parsep=1pt}
+\setlength{\textfloatsep}{8pt}\setlength{\intextsep}{6pt}\setlength{\abovecaptionskip}{3pt}
+\titlespacing*{\section}{0pt}{9pt}{3pt}
+\titlespacing*{\subsection}{0pt}{5pt}{2pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+
+\title{\vspace{-0.65in}\textbf{Predicting King County House Sale Prices}\\[2pt]
+\large Class Project 02: Regression, Midpoint Technical Progress Report}
+\author{Tigistu Korga}
+\date{November 20, 2026}
+
+\begin{document}
+\maketitle
+\vspace{-0.3in}
+
+\section{Objective and Dataset}
+I predict the \textbf{sale price in U.S.\ dollars} of a residential home in King County, Washington (the Seattle
+area) from its size, construction quality, age, and location. The target is a single continuous value recorded at
+the time of sale. The intended use is a first market-value estimate, not a replacement for a professional appraisal.
+
+\textbf{Source and size.} \emph{House Sales in King County, USA} (Kaggle, 2016), loaded from its OpenML mirror
+(dataset 42092): \textbf{21,613 sales} between May 2014 and May 2015, which meets the 10,000-row minimum. The data has
+19 attributes. They cover size (living, basement, and lot square footage, bedrooms, bathrooms, floors), quality
+(\texttt{grade} 1--13, \texttt{condition} 1--5, \texttt{view} 0--4, \texttt{waterfront}), age (\texttt{yr\_built},
+\texttt{yr\_renovated}), location (\texttt{zipcode} with 70 values, latitude, longitude), the average size of the
+15 nearest homes, and the sale date. Prices range from \$75,000 to \$7.7M (median \$450,000). The strongest single
+correlates of log price are \texttt{grade} and \texttt{sqft\_living} ($r = 0.70$ each) and latitude ($0.45$).
+
+\section{Data Preprocessing}
+The data has no null values and no duplicate rows, but an audit found problems that a null count misses. These are
+summarized in Table~\ref{tab:prep}. All encoding and scaling run inside a scikit-learn \texttt{Pipeline}, so they
+are \emph{fit on training data only}. The final design matrix has 88 features (18 numeric and 70 zip-code
+indicators).
+
+\begin{table}[!t]
+\centering\small
+\caption{Preprocessing decisions.}
+\label{tab:prep}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.7cm}LL@{}}
+\toprule
+Issue & Action & Rationale \\
+\midrule
+Implausible records & Removed 1 home listing 33 bedrooms in 1,620 sq ft and 16 homes with 0 bedrooms or 0
+bathrooms, leaving \textbf{21,596 rows} & The true values are unknown, so I exclude these rows rather than guess \\
+Disguised missing values & \texttt{yr\_renovated} $= 0$ for 95.8\% of homes; replaced with a \texttt{renovated} flag and
+\texttt{yrs\_since\_update} & 0 means ``never renovated,'' not the year 0 \\
+Perfect collinearity & Dropped \texttt{sqft\_above} & \texttt{sqft\_living} $=$ \texttt{sqft\_above} $+$
+\texttt{sqft\_basement} in every row, which destabilizes linear regression \\
+Skewed target and outliers & Modeled $\log(\text{price})$; kept all 1,146 sales (5.3\%) above the IQR fence of
+\$1.13M (Figure~\ref{fig:dist}) & They are real luxury sales. The log transform cuts skewness from 4.02 to 0.43 and makes the loss roughly
+a percentage error \\
+Skewed size features & Log of living and lot square footage (own and neighbors') & Lot sizes span over three orders
+of magnitude \\
+Feature engineering & \texttt{house\_age}, \texttt{has\_basement}, \texttt{sale\_month\_idx} (0--12) & Age, layout,
+and price drift over the 13 months \\
+Categorical encoding & One-hot \texttt{zipcode} (unseen zips ignored) & Zip code is a label, not a quantity \\
+Scaling & \texttt{StandardScaler} on numeric features & Needed for gradient-based neural network training \\
+Repeat sales & About 280 houses sold twice; grouped by latitude, longitude, size, and build year & The OpenML
+copy has no house ID, and grouping prevents leakage across the split \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.66\textwidth]{fig1_price_distribution.png}
+\caption{Sale price before and after the log transform. The dashed line marks the IQR upper fence (\$1.13M).}
+\label{fig:dist}
+\end{figure}
+
+\textbf{Split.} I use a 70/15/15 split (15,123 train, 3,238 validation, 3,235 test) with \texttt{GroupShuffleSplit},
+grouped by property. This keeps both sales of a twice-sold house on the same side of the split. Otherwise the model
+could see a house's first sale in training and be ``tested'' on its second. All tuning uses the validation set.
+\textbf{The test set is held out untouched} for one final evaluation in Phase~2.
+
+\section{Models and Hyperparameters}
+\begin{enumerate}
+  \item \textbf{Multiple Linear Regression (MLR), the baseline.} Ordinary least squares on log price. It is fast and
+        interpretable, but it can only model additive, linear effects.
+  \item \textbf{Neural network (MLP).} \texttt{MLPRegressor} with ReLU activations, the Adam optimizer (learning rate
+        $10^{-3}$), and early stopping (stop after 25 epochs with no gain on an internal 10\% split). It can learn
+        interactions, for example that an extra square foot is worth more in some zip codes than others.
+  \item \textbf{Gradient boosting (reference).} \texttt{HistGradientBoostingRegressor} (600 trees, learning rate 0.05),
+        a strong tabular model used to gauge how much non-linear signal exists.
+\end{enumerate}
+
+\textbf{Tuning the network} (Table~\ref{tab:grid}). The first networks did worse than the baseline because log prices
+sit near 13, so training spent its early epochs just learning that offset. \textbf{Standardizing the target}
+(\texttt{TransformedTargetRegressor}) cut validation MAE by about \$10,000 and needed roughly a third of the epochs.
+Among standardized networks, depth and L2 strength ($\alpha$) changed MAE by under \$2,000, which is about the size of
+split-to-split noise (Section~5). So these choices matter far less than target scaling. The one clear effect is that
+$\alpha = 1$ is worst: too much regularization makes the network underfit (high bias). I selected (256, 128) hidden
+units with $\alpha = 0.1$.
+
+\begin{table}[H]
+\centering\small
+\caption{Selected neural network configurations (validation set; the full 8-run grid is in the notebook).}
+\label{tab:grid}
+\begin{tabular}{@{}cclrrr@{}}
+\toprule
+Standardized $y$ & Hidden layers & $\alpha$ (L2) & Epochs & Val.\ MAE (\$) & Val.\ $R^2$ \\
+\midrule
+No  & (128, 64)  & $10^{-2}$ & 170 & 77,836 & 0.857 \\
+Yes & (64, 32)   & $10^{-3}$ & 40  & 68,291 & 0.896 \\
+Yes & (128, 64)  & $10^{-1}$ & 63  & 68,107 & 0.895 \\
+\textbf{Yes} & \textbf{(256, 128)} & $\mathbf{10^{-1}}$ & \textbf{49} & \textbf{67,638} & \textbf{0.897} \\
+Yes & (64, 32)   & $1$       & 53  & 69,359 & 0.887 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Evaluation Strategy}
+All metrics use dollar prices (log predictions converted back). \textbf{MAE} is the primary metric because it
+is the typical dollar error. \textbf{RMSE} penalizes large misses, \textbf{$R^2$} is the share of variance
+explained, and \textbf{MAPE} compares cheap and expensive homes on a percentage scale. Because one split is noisy, I
+also repeat the comparison over \textbf{5 random grouped re-splits of the train + validation pool} (test set
+excluded) and report the mean $\pm$ standard deviation.
+
+\section{Initial Results}
+\begin{table}[H]
+\centering\small
+\caption{Validation performance. Left: the main split (seed 42). Right: mean $\pm$ standard deviation over 5 random
+re-splits of the train + validation pool (test set excluded).}
+\label{tab:results}
+\begin{tabular}{@{}lrrrr|rr@{}}
+\toprule
+& \multicolumn{4}{c|}{Main split} & \multicolumn{2}{c}{5 random splits} \\
+Model & MAE (\$) & RMSE (\$) & $R^2$ & MAPE & MAE (\$) & $R^2$ \\
+\midrule
+Multiple Linear Regression & 74,566 & 132,124 & 0.866 & 13.8\% & 71,881 $\pm$ 2,127 & 0.884 $\pm$ 0.009 \\
+Neural Network (256, 128)  & 67,638 & 116,071 & 0.897 & 12.7\% & 65,675 $\pm$ 2,396 & 0.903 $\pm$ 0.007 \\
+Gradient Boosting          & \textbf{64,453} & \textbf{115,935} & \textbf{0.897} & \textbf{12.1\%} &
+\textbf{61,465 $\pm$ 1,225} & \textbf{0.904 $\pm$ 0.015} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The \textbf{baseline is already strong}, mostly because of location. Refitting MLR without zip code drops $R^2$ from
+0.866 to 0.743 and raises MAE by \$34k. Also removing latitude and longitude drops $R^2$ to 0.703. The tuned network
+cuts MAE by \textbf{\$6,928 (9.3\%)} and RMSE by \$16,053 on the main split. It also beats the baseline on all 5
+re-splits, by \$6,206 $\pm$ \$822 on average, so the improvement is not luck. The larger
+RMSE gain shows the network mainly reduces big misses on unusual homes. Gradient boosting is currently best on every
+metric, \$3--4k MAE ahead of the network.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.86\textwidth]{fig2_pred_vs_actual.png}
+\caption{Predicted vs.\ actual price (main validation split). The red line marks a perfect prediction. One sale above
+\$4M falls outside the plotted range.}
+\label{fig:pva}
+\end{figure}
+
+\section{Error Analysis, Limitations, and Potential Biases}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth]{fig3_error_analysis.png}
+\caption{Left: median percentage error by price band. Right: log residuals against actual price (gradient boosting).}
+\label{fig:err}
+\end{figure}
+
+\textbf{Where the models fail.} Errors are lowest for typical homes (\$300k--\$750k, 7--8\% median error) and highest
+at the extremes: 10.9\% under \$300k and 11.8\% above \$1M. The non-linear model beats MLR in every band. The
+residuals slope downward (Figure~\ref{fig:err}, right): the model \textbf{over-predicts cheap homes and
+under-predicts expensive ones}, pulling estimates toward the middle of the market. Extreme homes are rare in training
+and depend on things the data does not record, such as interior finishes and distressed sales. By location, the
+highest errors are in south Seattle and nearby south King County (98178, 98118, 98146, 98166) and in high-end
+Bellevue (98004), where housing stock is mixed or prices were changing quickly.
+
+\textbf{Limitations.}
+\begin{itemize}
+  \item \textbf{Random, not chronological, split.} This measures accuracy on \emph{unseen properties from the same
+        period}, not on \emph{future} sales. That needs a time-ordered split (e.g., train on the first 11 months, test
+        on the last 2), which I will add in Phase~2.
+  \item \textbf{Dated data and missing drivers.} Prices are from 2014--15 and have risen sharply since. The data
+        also lacks interior condition, schools, and commute times, and it does not state property type.
+  \item \textbf{Approximate grouping and validation-only numbers.} Without a house ID, a few repeat sales may be
+        mis-grouped. The validation set also guided tuning, so its numbers are slightly optimistic.
+\end{itemize}
+
+\textbf{Potential biases.} Location is a major source of predictive power, and in Seattle zip code and latitude
+correlate with income and race, partly because of the city's history of redlining and racial housing covenants. A
+model trained on historical prices can reproduce under-valuation in historically marginalized neighborhoods if it is
+used for appraisal or lending. Several of the highest-error zip codes are in south Seattle, so any real use would
+require audits of both the size and the \emph{direction} of errors, broken down by neighborhood.
+
+\section{Next Steps (Phase 2)}
+Tune gradient boosting and the network further, add the chronological test, and choose the final model on
+validation metrics. Then evaluate it \textbf{once} on the held-out test set against the MLR baseline, and build a demo
+that takes square footage, bedrooms, bathrooms, grade, zip code, and year built and returns a predicted price.
+
+\vspace{3pt}
+\noindent\small\textbf{Reproducibility.} All results come from \texttt{KC\_House\_Price\_Regression.ipynb} (random
+seed 42). Dependencies are pinned in \texttt{requirements.txt} (Python 3.11, scikit-learn 1.3.0, pandas 2.0.3). The
+notebook downloads the data automatically from \url{https://www.openml.org/d/42092} if it is not present.
+
+\end{document}
