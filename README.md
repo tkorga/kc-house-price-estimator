@@ -2,6 +2,8 @@
 
 Tigistu Korga · Final submission
 
+**Live demo:** [kc-house-price-estimator.streamlit.app](https://kc-house-price-estimator.streamlit.app)
+
 Predicts the 2014–15 sale price of a home in King County, Washington (the Seattle area) from its size, quality, age and location.
 
 **Final model:** an equal-weight average of gradient boosting and a neural network.
